@@ -1,0 +1,639 @@
+{
+  "name": "Cuidda · M2 · Worker 1 · Extraer y validar solicitud",
+  "nodes": [
+    {
+      "parameters": {
+        "inputSource": "workflowInputs",
+        "workflowInputs": {
+          "values": [
+            {
+              "name": "mensaje",
+              "type": "string"
+            },
+            {
+              "name": "session_id",
+              "type": "string"
+            },
+            {
+              "name": "fecha_hoy",
+              "type": "string"
+            }
+          ]
+        }
+      },
+      "type": "n8n-nodes-base.executeWorkflowTrigger",
+      "typeVersion": 1.3,
+      "position": [
+        -760,
+        0
+      ],
+      "id": "c1000000-0000-4000-8000-00000000a101",
+      "name": "[W1] Entrada · Contrato del Manager",
+      "notes": "Contrato de entrada: mensaje, session_id y fecha_hoy. Nada mas.",
+      "notesInFlow": true
+    },
+    {
+      "parameters": {
+        "text": "={{ 'Hoy es ' + $json.fecha_hoy + '. Mensaje de la familia: ' + $json.mensaje }}",
+        "schemaType": "fromAttributes",
+        "attributes": {
+          "attributes": [
+            {
+              "name": "nombre_contacto",
+              "type": "string",
+              "description": "Nombre y apellido de quien solicita, tal como lo escribio. Vacio si no lo dice.",
+              "required": false
+            },
+            {
+              "name": "telefono",
+              "type": "string",
+              "description": "Telefono de contacto en Peru, solo digitos. Vacio si no lo dice.",
+              "required": false
+            },
+            {
+              "name": "distrito",
+              "type": "string",
+              "description": "Distrito de Trujillo donde se dara el cuidado, tal como lo escribio. Vacio si no lo dice.",
+              "required": false
+            },
+            {
+              "name": "fecha_solicitada",
+              "type": "string",
+              "description": "Fecha o rango en formato AAAA-MM-DD, o AAAA-MM-DD a AAAA-MM-DD. Usa la fecha de hoy que viene en el texto como referencia del anio. Vacio si no hay fecha.",
+              "required": false
+            },
+            {
+              "name": "turno",
+              "type": "string",
+              "description": "Uno de: manana, tarde, dia_completo, noche, dia_y_noche. Vacio si no lo dice.",
+              "required": false
+            },
+            {
+              "name": "tipo_cuidado",
+              "type": "string",
+              "description": "Uno de: acompanamiento, post_operatorio, curacion_de_heridas, adulto_mayor, otro. Vacio si no lo dice.",
+              "required": false
+            },
+            {
+              "name": "cantidad_turnos",
+              "type": "number",
+              "description": "Cantidad de turnos que abarca el pedido. Si hay una sola fecha y un solo turno es 1. Si no se puede saber, 0.",
+              "required": false
+            },
+            {
+              "name": "resumen",
+              "type": "string",
+              "description": "Resumen de una linea del pedido en palabras de la familia, maximo 140 caracteres.",
+              "required": false
+            }
+          ]
+        },
+        "options": {
+          "systemPromptTemplate": "Eres un extractor de datos de Cuidda, plataforma de cuidado a domicilio en Trujillo, Peru. Extrae unicamente lo que la familia escribio. No inventes, no deduzcas y no completes huecos: si un dato no esta, devuelvelo vacio. No interpretes tarifas ni cobertura, eso lo resuelve el sistema."
+        }
+      },
+      "type": "@n8n/n8n-nodes-langchain.informationExtractor",
+      "typeVersion": 1.2,
+      "position": [
+        -520,
+        0
+      ],
+      "id": "c1000000-0000-4000-8000-000000000102",
+      "name": "[W2] Extraer datos de la solicitud",
+      "notes": "Extrae, no decide. Un dato que no esta vuelve vacio.",
+      "notesInFlow": true
+    },
+    {
+      "parameters": {
+        "model": {
+          "__rl": true,
+          "mode": "list",
+          "value": "claude-haiku-5-5",
+          "cachedResultName": "Claude Haiku 5.5"
+        },
+        "options": {
+          "maxTokensToSample": 1024,
+          "temperature": 0.1,
+          "thinkingMode": "disabled",
+          "promptCaching": "5m"
+        }
+      },
+      "type": "@n8n/n8n-nodes-langchain.lmChatAnthropic",
+      "typeVersion": 1.6,
+      "position": [
+        -500,
+        240
+      ],
+      "id": "c1000000-0000-4000-8000-00000000012a",
+      "name": "[W2a] Modelo · Claude (Anthropic)",
+      "credentials": {
+        "anthropicApi": {
+          "id": "3y5SSE55KEM3jAmr",
+          "name": "Anthropic account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "// [W3] Validar y calcular el estimado\n// Las reglas de negocio de Cuidda viven aca, no en el modelo. Tarifas,\n// cobertura, conteo de turnos y descuentos son deterministas: el mismo\n// mensaje produce siempre el mismo numero.\n\nconst COBERTURA = ['trujillo centro','victor larco','huanchaco','moche','la esperanza','el porvenir'];\nconst TARIFAS  = { manana:70, tarde:70, dia_completo:120, noche:150, dia_y_noche:240 };\nconst RECARGOS = { post_operatorio:15, curacion_de_heridas:20 };\n\nconst entrada = $('[W1] Entrada · Contrato del Manager').first().json;\nconst e = $input.first().json.output || {};\n\nconst norm = (t) => String(t === undefined || t === null ? '' : t)\n  .normalize('NFD').replace(/[\\u0300-\\u036f]/g, '').trim().toLowerCase();\n\nconst distrito = String(e.distrito || '').trim();\nconst enCobertura = COBERTURA.indexOf(norm(distrito)) !== -1;\n\nconst turno = norm(e.turno).replace(/\\s+/g, '_');\nconst tipo  = norm(e.tipo_cuidado).replace(/\\s+/g, '_');\n\n// Cantidad de turnos: la calcula el codigo, no el modelo.\nlet turnos = Number(e.cantidad_turnos);\nif (!Number.isFinite(turnos) || turnos < 1) {\n  const m = String(e.fecha_solicitada || '').match(/(\\d{4}-\\d{2}-\\d{2})[^\\d]+(\\d{4}-\\d{2}-\\d{2})/);\n  if (m) {\n    const d1 = new Date(m[1] + 'T00:00:00Z');\n    const d2 = new Date(m[2] + 'T00:00:00Z');\n    turnos = Math.max(1, Math.round((d2 - d1) / 86400000) + 1);\n  } else {\n    turnos = 1;\n  }\n}\n\nconst base    = TARIFAS[turno] || 0;\nconst recargo = RECARGOS[tipo] || 0;\nlet descuento = 0;\nif (turnos >= 24) descuento = 0.15;\nelse if (turnos >= 12) descuento = 0.10;\n\nlet monto = Math.round((base + recargo) * turnos * (1 - descuento));\nif (!enCobertura) monto = 0;   // no se cotiza un distrito donde Cuidda no opera\n\nconst campos = {\n  nombre_contacto: e.nombre_contacto,\n  telefono: e.telefono,\n  distrito: distrito,\n  fecha_solicitada: e.fecha_solicitada,\n  turno: e.turno,\n  tipo_cuidado: e.tipo_cuidado,\n};\nconst faltantes = Object.keys(campos).filter((k) => !String(campos[k] || '').trim());\n\nreturn [{\n  json: {\n    completo: faltantes.length === 0,\n    faltantes: faltantes,\n    session_id: entrada.session_id,\n    nombre_contacto: String(e.nombre_contacto || '').trim(),\n    telefono: String(e.telefono || '').trim(),\n    distrito: distrito,\n    en_cobertura: enCobertura ? 'si' : 'no',\n    fecha_solicitada: String(e.fecha_solicitada || '').trim(),\n    turno: turno,\n    tipo_cuidado: tipo,\n    cantidad_turnos: turnos,\n    monto_estimado: monto,\n    descuento_aplicado: descuento,\n    estado: enCobertura ? 'nueva' : 'fuera_de_cobertura',\n    resumen: String(e.resumen || '').slice(0, 140),\n  },\n}];\n"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        -260,
+        0
+      ],
+      "id": "c1000000-0000-4000-8000-000000000103",
+      "name": "[W3] Validar y calcular el estimado",
+      "notes": "Tarifas, cobertura y descuentos: deterministas, fuera del modelo.",
+      "notesInFlow": true
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "cond-completo",
+              "leftValue": "={{ $json.completo }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        -20,
+        0
+      ],
+      "id": "c1000000-0000-4000-8000-000000000104",
+      "name": "[W4] ¿Están los seis datos?"
+    },
+    {
+      "parameters": {
+        "resource": "sheet",
+        "operation": "append",
+        "documentId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "REEMPLAZAR-CON-EL-ID-DE-TU-GOOGLE-SHEET"
+        },
+        "sheetName": {
+          "__rl": true,
+          "mode": "name",
+          "value": "solicitudes"
+        },
+        "columns": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "marca_temporal": "={{ $now.setZone('America/Lima').toFormat('yyyy-LL-dd HH:mm:ss') }}",
+            "session_id": "={{ $json.session_id }}",
+            "nombre_contacto": "={{ $json.nombre_contacto }}",
+            "telefono": "={{ $json.telefono }}",
+            "distrito": "={{ $json.distrito }}",
+            "en_cobertura": "={{ $json.en_cobertura }}",
+            "fecha_solicitada": "={{ $json.fecha_solicitada }}",
+            "turno": "={{ $json.turno }}",
+            "tipo_cuidado": "={{ $json.tipo_cuidado }}",
+            "cantidad_turnos": "={{ $json.cantidad_turnos }}",
+            "monto_estimado": "={{ $json.monto_estimado }}",
+            "estado": "={{ $json.estado }}",
+            "resumen": "={{ $json.resumen }}"
+          },
+          "matchingColumns": [],
+          "schema": [
+            {
+              "id": "marca_temporal",
+              "displayName": "marca_temporal",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "session_id",
+              "displayName": "session_id",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "nombre_contacto",
+              "displayName": "nombre_contacto",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "telefono",
+              "displayName": "telefono",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "distrito",
+              "displayName": "distrito",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "en_cobertura",
+              "displayName": "en_cobertura",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "fecha_solicitada",
+              "displayName": "fecha_solicitada",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "turno",
+              "displayName": "turno",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "tipo_cuidado",
+              "displayName": "tipo_cuidado",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "cantidad_turnos",
+              "displayName": "cantidad_turnos",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "number",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "monto_estimado",
+              "displayName": "monto_estimado",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "number",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "estado",
+              "displayName": "estado",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "resumen",
+              "displayName": "resumen",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            }
+          ],
+          "attemptToConvertTypes": false,
+          "convertFieldsToString": false
+        },
+        "options": {
+          "cellFormat": "USER_ENTERED"
+        }
+      },
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.7,
+      "position": [
+        240,
+        -120
+      ],
+      "id": "c1000000-0000-4000-8000-000000000105",
+      "name": "[W5] Registrar en la hoja",
+      "credentials": {
+        "googleSheetsOAuth2Api": {
+          "id": "QGzkkqddQLfncVdw",
+          "name": "Google Sheets account"
+        }
+      },
+      "retryOnFail": true,
+      "maxTries": 2,
+      "waitBetweenTries": 2000,
+      "onError": "continueErrorOutput",
+      "notes": "Si falla, no muere: sale por la segunda salida y el Manager recibe un error con forma.",
+      "notesInFlow": true
+    },
+    {
+      "parameters": {
+        "mode": "manual",
+        "includeOtherFields": false,
+        "assignments": {
+          "assignments": [
+            {
+              "id": "0106-01",
+              "name": "status",
+              "value": "success",
+              "type": "string"
+            },
+            {
+              "id": "0106-02",
+              "name": "worker",
+              "value": "extraer-y-validar-solicitud",
+              "type": "string"
+            },
+            {
+              "id": "0106-03",
+              "name": "mensaje",
+              "value": "=Solicitud registrada para {{ $json.nombre_contacto }} en {{ $json.distrito }}.",
+              "type": "string"
+            },
+            {
+              "id": "0106-04",
+              "name": "data",
+              "value": "={{ JSON.stringify({ nombre_contacto: $json.nombre_contacto, telefono: $json.telefono, distrito: $json.distrito, en_cobertura: $json.en_cobertura, fecha_solicitada: $json.fecha_solicitada, turno: $json.turno, tipo_cuidado: $json.tipo_cuidado, cantidad_turnos: $json.cantidad_turnos, monto_estimado: $json.monto_estimado, estado: $json.estado }) }}",
+              "type": "string"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.5,
+      "position": [
+        500,
+        -220
+      ],
+      "id": "c1000000-0000-4000-8000-000000000106",
+      "name": "[W6] Contrato de salida · success",
+      "notes": "Contrato limpio. El Manager no ve nada del interior del Worker.",
+      "notesInFlow": true
+    },
+    {
+      "parameters": {
+        "mode": "manual",
+        "includeOtherFields": false,
+        "assignments": {
+          "assignments": [
+            {
+              "id": "0107-01",
+              "name": "status",
+              "value": "error",
+              "type": "string"
+            },
+            {
+              "id": "0107-02",
+              "name": "worker",
+              "value": "extraer-y-validar-solicitud",
+              "type": "string"
+            },
+            {
+              "id": "0107-03",
+              "name": "mensaje",
+              "value": "=No se pudo escribir en la hoja de solicitudes: {{ $json.error && $json.error.message ? $json.error.message : 'error desconocido' }}",
+              "type": "string"
+            },
+            {
+              "id": "0107-04",
+              "name": "data",
+              "value": "={{ JSON.stringify({}) }}",
+              "type": "string"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.5,
+      "position": [
+        500,
+        -20
+      ],
+      "id": "c1000000-0000-4000-8000-000000000107",
+      "name": "[W7] Contrato de salida · error",
+      "notes": "Ruta de contingencia: el Manager siempre recibe un JSON, aunque Google falle.",
+      "notesInFlow": true
+    },
+    {
+      "parameters": {
+        "mode": "manual",
+        "includeOtherFields": false,
+        "assignments": {
+          "assignments": [
+            {
+              "id": "0108-01",
+              "name": "status",
+              "value": "incompleto",
+              "type": "string"
+            },
+            {
+              "id": "0108-02",
+              "name": "worker",
+              "value": "extraer-y-validar-solicitud",
+              "type": "string"
+            },
+            {
+              "id": "0108-03",
+              "name": "mensaje",
+              "value": "=Faltan datos para registrar: {{ $json.faltantes.join(', ') }}",
+              "type": "string"
+            },
+            {
+              "id": "0108-04",
+              "name": "data",
+              "value": "={{ JSON.stringify({ faltantes: $json.faltantes }) }}",
+              "type": "string"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.5,
+      "position": [
+        240,
+        180
+      ],
+      "id": "c1000000-0000-4000-8000-000000000108",
+      "name": "[W8] Contrato de salida · incompleto",
+      "notes": "No escribe nada. Devuelve que falta, para que el Manager lo pida.",
+      "notesInFlow": true
+    },
+    {
+      "parameters": {
+        "content": "## Worker 1 · Extraer y validar\n\nUna sola tarea atómica: convertir el mensaje crudo en datos estructurados y, si están completos, registrarlos.\n\nEl Manager no sabe nada de lo que pasa acá adentro. Solo manda tres campos y recibe un contrato.",
+        "height": 280,
+        "width": 520,
+        "color": 4
+      },
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        -820,
+        -320
+      ],
+      "id": "d1000000-0000-4000-8000-000000000001",
+      "name": "Nota 1"
+    },
+    {
+      "parameters": {
+        "content": "## Las tres salidas del contrato\n\nPase lo que pase, el Worker responde con la misma forma:\n\n`{ status, worker, mensaje, data }`\n\n- **success** — quedó la fila escrita\n- **incompleto** — faltan datos, no se escribió nada\n- **error** — Google falló; sale por la salida de error del nodo, no por una excepción\n\nUn Worker que muere sin responder deja al Manager colgado en producción.",
+        "height": 300,
+        "width": 560,
+        "color": 3
+      },
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        180,
+        -340
+      ],
+      "id": "d1000000-0000-4000-8000-000000000002",
+      "name": "Nota 2"
+    }
+  ],
+  "connections": {
+    "[W1] Entrada · Contrato del Manager": {
+      "main": [
+        [
+          {
+            "node": "[W2] Extraer datos de la solicitud",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "[W2] Extraer datos de la solicitud": {
+      "main": [
+        [
+          {
+            "node": "[W3] Validar y calcular el estimado",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "[W3] Validar y calcular el estimado": {
+      "main": [
+        [
+          {
+            "node": "[W4] ¿Están los seis datos?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "[W2a] Modelo · Claude (Anthropic)": {
+      "ai_languageModel": [
+        [
+          {
+            "node": "[W2] Extraer datos de la solicitud",
+            "type": "ai_languageModel",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "[W4] ¿Están los seis datos?": {
+      "main": [
+        [
+          {
+            "node": "[W5] Registrar en la hoja",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "[W8] Contrato de salida · incompleto",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "[W5] Registrar en la hoja": {
+      "main": [
+        [
+          {
+            "node": "[W6] Contrato de salida · success",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "[W7] Contrato de salida · error",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1",
+    "saveManualExecutions": true,
+    "saveDataErrorExecution": "all",
+    "saveDataSuccessExecution": "all",
+    "executionTimeout": 120,
+    "timezone": "America/Lima"
+  },
+  "pinData": {},
+  "tags": []
+}
